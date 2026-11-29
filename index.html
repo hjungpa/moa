@@ -410,7 +410,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
    ============================================================ */
 "use strict";
 
-const APP_VERSION = "2026.11.12.0300";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
+const APP_VERSION = "2026.11.29.2030";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
 const KEY = "ledger.v1";
 const $  = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -869,6 +869,14 @@ function adjBase(a, seedKey) {
   return an ? (+an.b1 || 0) : (+a[seedKey] || 0);
 }
 /* 오늘까지 이 계정에 들어오고 나간 합 — 마지막 잔액 수정 이후 것만 */
+/* 잔고에 넣을 반복 건의 범위 — 원래 날짜는 미래인데 「이 건만」으로 오늘 이전으로 당긴 건까지 */
+function ruleUpTo(r, T) {
+  let to = T;
+  Object.keys(r.ov || {}).forEach(k => { const o = r.ov[k]; if (o && o.date && o.date <= T && k > to) to = k; });
+  return to;
+}
+const ruleHits = (r, id) => r.acc === id || r.xfrom === id || r.xto === id ||
+  Object.keys(r.ov || {}).some(k => r.ov[k] && r.ov[k].acc === id);
 function accFlowToDate(id) {
   const T = todayISO();
   const an = lastAdj(id);
@@ -878,7 +886,7 @@ function accFlowToDate(id) {
   (D.rules || []).forEach(r => {
     if (r.acc !== id && r.xfrom !== id && r.xto !== id &&
         !Object.keys(r.ov || {}).some(k => r.ov[k] && r.ov[k].acc === id)) return;   /* 한 건만 이 통장으로 옮긴 것도 */
-    try { ruleTxns(r, r.start, T).forEach(t => { if (t.acc === id && t.date <= T && afterAdj(t, an)) s += sg(t); }); } catch (e) {}
+    try { ruleTxns(r, r.start, ruleUpTo(r, T)).forEach(t => { if (t.acc === id && t.date <= T && afterAdj(t, an)) s += sg(t); }); } catch (e) {}
   });
   return s;
 }
@@ -3349,10 +3357,17 @@ function expandWindow() {
   const [y, m] = addMonth(D.anchor, 3).split("-").map(Number);
   return [a, y + "-" + pad(m) + "-" + pad(lastDay(y, m))];
 }
+/* 날짜(옮긴 날짜 포함)가 [f, t] 안에 드는 반복 건 — 다른 달에서 옮겨 온 건도, 다른 달로 옮겨 간 건은 빼고 */
+function ruleTxnsIn(r, f, t) {
+  let a = f, b = t;
+  Object.keys(r.ov || {}).forEach(k => { const o = r.ov[k]; if (!o || !o.date) return;
+    if (o.date >= f && o.date <= t) { if (k < a) a = k; if (k > b) b = k; } });
+  return ruleTxns(r, a, b).filter(x => x.date >= f && x.date <= t);
+}
 function rebuildV() {
   const [f, t] = expandWindow();
   VTX = [];
-  (D.rules || []).forEach(r => { try { VTX = VTX.concat(ruleTxns(r, f, t)); } catch (e) {} });
+  (D.rules || []).forEach(r => { try { VTX = VTX.concat(ruleTxnsIn(r, f, t)); } catch (e) {} });
   AL = D.txns.concat(VTX);
   if ((D.settings.instMode || "monthly") === "monthly") {
     SP = [];
@@ -3420,7 +3435,7 @@ function ruleEndLabel(r, next) {
 /* 이 반복에서 지금까지 만들어진 건 */
 function ruleMade(r, from, to) {
   try {
-    return ruleTxns(r, from || r.start, to || todayISO())
+    return ruleTxnsIn(r, from || "2000-01-01", to || todayISO())
       .filter(t => !(t.xfer && t.flow === "in"))
       .sort((a, b) => String(a.date).localeCompare(String(b.date)));
   } catch (e) { return []; }
@@ -3478,7 +3493,7 @@ function askScope(title, msg, onPick, withAll) {
    txId: null | 실제거래id | "r:<ruleId>:<날짜>" | "R:<ruleId>"
    ============================================================ */
 function splitRule(r, fromDate, patch) {
-  if (fromDate <= r.start) { Object.assign(r, patch); return r; }
+  if (fromDate <= r.start) { Object.assign(r, patch); if (fromDate < r.start) r.start = fromDate; return r; }
   r.chain = r.chain || r.id;                 /* 같은 항목이 기간별로 쪼개진 것임을 표시 */
   const nr = JSON.parse(JSON.stringify(r));
   nr.id = uid(); nr.until = null; nr.chain = r.chain;
@@ -3897,13 +3912,14 @@ function editTxn(txId, presetAcc, forceRep, preset) {
             else {
               const q = buildRule();
               delete q.id;
-              const nr = splitRule(r, occ, {
+              const from = (q.start && q.start < occ) ? q.start : occ;     /* 날짜를 앞당겼으면 그날부터 새 일정 */
+              const nr = splitRule(r, from, {
                 acc: q.acc, desc: q.desc, memo: q.memo, amt: q.amt, flow: q.flow,
                 xfer: q.xfer, cat: q.cat, time: q.time, color: q.color,
                 freq: q.freq, gap: q.gap, dows: q.dows, mmode: q.mmode,
                 mday: q.mday, nth: q.nth, ndow: q.ndow, ymon: q.ymon, end: q.end
               });
-              if (occ <= todayISO()) freezeOcc(nr, occ);
+              if (from <= todayISO()) { const f1 = ruleTxns(nr, from, from).find(x => x.date === from); if (f1) freezeOcc(nr, f1.occ); }
               done("이후 일정에 적용했습니다");
             }
           });
@@ -4156,8 +4172,8 @@ function balWhy(a) {
   const list = [];
   D.txns.forEach(t => { if (t.acc === a.id && t.date <= T && afterAdj(t, an)) list.push(t); });
   (D.rules || []).forEach(r => {
-    if (r.acc !== a.id && r.xfrom !== a.id && r.xto !== a.id) return;
-    try { ruleTxns(r, r.start, T).forEach(t => { if (t.acc === a.id && t.date <= T && afterAdj(t, an)) list.push(t); }); } catch (e) {}
+    if (!ruleHits(r, a.id)) return;
+    try { ruleTxns(r, r.start, ruleUpTo(r, T)).forEach(t => { if (t.acc === a.id && t.date <= T && afterAdj(t, an)) list.push(t); }); } catch (e) {}
   });
   list.sort((x, y) => String(x.date).localeCompare(String(y.date)));
   const sum = list.reduce((s2, t) => s2 + (t.flow === "in" ? t.amt : -t.amt), 0);
@@ -6092,7 +6108,7 @@ function voiceInput() {
    ============================================================ */
 function exportRows(from, to) {
   let base = D.txns.slice();
-  (D.rules || []).forEach(r => { try { base = base.concat(ruleTxns(r, from, to)); } catch (e) {} });
+  (D.rules || []).forEach(r => { try { base = base.concat(ruleTxnsIn(r, from, to)); } catch (e) {} });
   const monthly = (D.settings.instMode || "monthly") === "monthly";
   let out = [];
   base.forEach(t => { out = out.concat(monthly && (+t.inst || 1) > 1 ? instSlices(t, from, to) : [t]); });
