@@ -410,7 +410,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
    ============================================================ */
 "use strict";
 
-const APP_VERSION = "2026.11.29.2030";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
+const APP_VERSION = "2026.12.07.0020";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
 const KEY = "ledger.v1";
 const $  = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -1140,6 +1140,7 @@ function editBook(id) {
 function icDrag(a) { return ' data-adrag="' + a.id + '" title="꾹 눌러 끌면 차례가 바뀝니다"'; }
 /* 요약에서 이름을 누르면 뜨는 계정 한눈에 보기 */
 function accPop(accId) {
+  { const s0 = D.accounts.find(x => x.id === accId); if (s0 && s0.stock) return showStock(accId); }   /* 주식은 원금·평가 내역 창으로 */
   const a = D.accounts.find(x => x.id === accId); if (!a) return;
   const F = bankFlow(a.id, D.anchor);
   const c = curOf(a), sym = c ? CURS[c].sym : "";
@@ -1204,12 +1205,27 @@ function assetPop() {
   const banks = banksAll.filter(a => !curOf(a)), fxs = banksAll.filter(a => curOf(a));
   const cards = liveAccs("card"), debits = liveAccs("debit").filter(a => !a.excl), stocks = liveAccs("stock");
   const bankSum = banks.reduce((s, a) => s + bankBal(a), 0);
-  const fxSum = fxs.reduce((s, a) => s + fx(bankBal(a), curOf(a)), 0);
-  const cardDue = cards.reduce((s, a) => { const pv = payOf(a, D.anchor); return s + (pv != null ? pv : spendOf(a.id, D.anchor)); }, 0);
+  const fxSum = fxs.reduce((s, a) => s + fx(bankBal(a), curOf(a)), 0);  /* 아직 통장에서 안 빠진 카드값 — 결제일이 지났어도 카드대금을 확정(기록)하기 전까지는 뺀다 */
+  const T0 = todayISO(), M0 = todayISO().slice(0, 7);
+  const unpaid = [];
+  cards.forEach(a => {
+    for (let k = -3; k <= 0; k++) {
+      const p = addMonth(M0, k);
+      const fb = billFixed(a, p);
+      if (fb && fb.date <= T0) continue;           /* 확정 기록이 있고 그날이 지났으면 이미 통장에서 빠졌다 */
+      const amt = fb ? (+fb.amt || 0) : cardBillAmt(a, p); if (!(amt > 0)) continue;
+      const pd = payDateOf(a, p);
+      /* 결제 통장이 없는 카드는 확정 기록이 안 생기니 결제일이 남은 것만 */
+      if (!a.payAcc && pd < T0) continue;
+      if (pd < addDays(T0, -62)) continue;
+      unpaid.push({ a, p, amt, pd, late: pd < T0 });
+    }
+  });
+  const cardDue = unpaid.reduce((s, x) => s + x.amt, 0);
   const debitSum = debits.reduce((s, a) => s + debitBal(a), 0);
   const stockSum = stocks.reduce((s, a) => s + (+a.bal || 0), 0);
   const total = bankSum + fxSum - cardDue + debitSum + stockSum;
-  const sub = L => L.length ? '<div class="tiny muted ell" style="margin-top:2px">' + L.join(" · ") + '</div>' : '';
+  const sub = L => L.length ? '<div class="tiny muted" style="margin-top:2px;line-height:1.55">' + L.join("<br>") + '</div>' : '';
   const line = (op, nm, v, L, cls) => '<div class="ast"><span class="op">' + op + '</span>' +
     '<div class="grow" style="min-width:0"><div class="sm b">' + nm + '</div>' + sub(L || []) + '</div>' +
     '<span class="num b ' + (cls || "") + '" style="flex:none">' + mb(v) + '</span></div>';
@@ -1219,14 +1235,15 @@ function assetPop() {
     body: '<div class="card" style="margin:0"><div class="bd" style="padding-top:4px">' +
       line("", "은행 잔고 합계", bankSum, banks.map(a => nmv(a, bankBal(a)))) +
       (fxs.length ? line("+", "외화 (원화 환산)", fxSum, fxs.map(a => esc(a.name) + ' ' + CURS[curOf(a)].sym + won(bankBal(a)) + ' ≈ ' + won(fx(bankBal(a), curOf(a))))) : '') +
-      line("−", "이번 달 카드값", cardDue, cards.map(a => { const pv = payOf(a, D.anchor); return esc(a.name) + ' ' + won(pv != null ? pv : spendOf(a.id, D.anchor)); }), "c-bad") +
+      line("−", "아직 안 빠진 카드값", cardDue, unpaid.map(x => esc(x.a.name) + ' ' + (+x.p.slice(5)) + '월분 ' + won(x.amt) +
+        (x.late ? ' <b class="c-bad">(결제일 지남·확정 안 함)</b>' : ' (' + x.pd.slice(5).replace("-", "/") + ' 예정)')), "c-bad") +
       (debits.length ? line("+", "생활비 · 지역화폐 잔고", debitSum, debits.map(a => nmv(a, debitBal(a)))) : '') +
       (stocks.length ? line("+", "주식 · 투자 평가액", stockSum, stocks.map(a => nmv(a, +a.bal || 0))) : '') +
       '<div class="ast" style="border-top:2px solid var(--tx);margin-top:2px"><span class="op">=</span>' +
         '<span class="b grow">총 재산</span>' +
         '<span class="num b ' + (total < 0 ? "c-bad" : "") + '" style="font-size:22px;letter-spacing:-.03em">' + mb(total) + '</span></div>' +
     '</div></div>' +
-    '<p class="tiny muted" style="margin:8px 0 0;line-height:1.6">' + esc(D.anchor.replace("-", "년 ")) + '월 기준 · 카드값은 결제금액을 넣었으면 그 값, 아니면 이번 기간 사용액입니다.' +
+    '<p class="tiny muted" style="margin:8px 0 0;line-height:1.6">' + esc(D.anchor.replace("-", "년 ")) + '월 기준 · 카드값은 결제일에 통장에서 빠진 것으로 <b>확정 기록</b>될 때까지 뺍니다 — 지난달 쓴 것(이번 달 결제 예정)과 이번 달 쓰고 있는 것 모두. 결제금액을 넣었으면 그 값입니다.' +
       (fxs.length ? ' 외화는 설정한 환율로 바꾼 값입니다.' : '') + '</p>',
     foot: '<button class="btn pri" id="asOk">닫기</button>',
     onOpen(el, close) { $("#asOk", el).onclick = close; }
@@ -1288,8 +1305,11 @@ function lightOf(acc, anchor) {
   const top = T[T.length - 1].amt;
   const goal = next ? next.amt : top;
   const pct = goal ? used / goal : 0;
+  /* 몇 단계부터 초록불인가 — 설정(기본: 마지막 단계) */
+  const need = Math.max(1, Math.min(T.length, +(D.settings || {}).lightAt || T.length));
+  const pn = used / T[need - 1].amt;
   return {
-    k: !next ? "ok" : pct >= 1 ? "ok" : pct >= 0.8 ? "warn" : "bad",
+    k: hit >= need ? "ok" : pn >= 0.8 ? "warn" : "bad",
     used, goal, pct, tiers: T, hit, next, top
   };
 }
@@ -1809,7 +1829,7 @@ function viewHome() {
             (seed ? ' (' + (rate >= 0 ? "+" : "") + rate.toFixed(1) + '%)' : '') + '</span></div>' +
         '</div>' +
         '<div class="rt"><div class="v num">' + mb(+a.bal || 0) + '</div>' +
-          '<div class="tiny muted">평가금액</div></div>' +
+          '<div class="tiny muted">평가금액 · 내역 ›</div></div>' +
         '<button class="btn sm gho" data-bal="' + a.id + '" style="flex:none;padding:6px 9px;font-weight:800">수</button>' +
       '</div>';
     });
@@ -2760,6 +2780,16 @@ function secDisp() {
         '<input class="inp rate" data-rate="' + c + '" inputmode="numeric" value="' + rateOf(c) + '">' +
         '<p class="tiny muted" style="margin:6px 0 0;line-height:1.6">원화로 바꿔 보여줄 때만 쓰는 <b>어림값</b>입니다. ' +
         '실제로 정산받으면 <b>내 계좌이동</b>으로 통장에 찍힌 원화 금액을 적으세요 — 그게 진짜 금액입니다.</p></div>').join("") : '') +
+    (() => { const mx = Math.max(0, ...D.accounts.filter(a => a.kind === "card").map(a => tiersOf(a).length));
+      if (mx < 2) return '';
+      const cur = +(D.settings.lightAt || 0);
+      const opts = []; for (let i = 1; i < mx; i++) opts.push([i, i + "단계"]); opts.push([0, "마지막 단계"]);
+      return '<div class="tog" style="display:block">' +
+        '<div class="row" style="margin-bottom:6px"><span class="b sm grow">실적 신호등 초록불 기준</span></div>' +
+        '<div class="seg" style="margin:0 0 6px">' + opts.map(o => '<button data-lightat="' + o[0] + '" class="' +
+          ((o[0] === 0 ? (!cur || cur >= mx) : cur === o[0]) ? "on" : "") + '">' + o[1] + '</button>').join("") + '</div>' +
+        '<div class="tiny muted" style="line-height:1.6">실적 구간을 여러 단계로 적은 카드에서, 고른 단계만 넘으면 초록불이 켜집니다. ' +
+        '단계가 그보다 적은 카드는 마지막 단계가 기준입니다.</div></div>'; })() +
     '<label class="tog"><input type="checkbox" id="swLearn"' + (shopLearnOn() ? " checked" : "") + '>' +
       '<span class="grow"><span class="b sm">가맹점 분류 기억하기</span>' +
       '<span class="tiny muted" style="display:block">한 번 분류해 두면 붙여넣을 때 같은 가맹점에 그 분류가 자동으로 붙습니다. ' +
@@ -4206,27 +4236,29 @@ function balWhyHTML(a) {
       '그 전에 빠진 돈을 <b>이 날짜 뒤로</b> 적으면 <b>두 번 빠집니다</b> — 날짜를 맞추거나 잔액을 다시 맞춰주세요.</p>' : '') +
   '</div></div>';
 }
-function editBal(accId) {
+function editBal(accId, preset) {
   const a = D.accounts.find(x => x.id === accId); if (!a) return;
   const deb = a.kind === "debit";
   const stk = !!a.stock;
   const auto = deb || (a.kind === "bank" && !stk && a.auto);
   const old = deb ? debitBal(a) : stk ? (+a.bal || 0) : bankBal(a);
   modal({
-    title: a.name + (stk ? " 평가금액 수정" : deb ? " 충전 잔액 수정" : " 잔액 수정"),
+    title: a.name + (stk ? " 기록하기" : deb ? " 충전 잔액 수정" : " 잔액 수정"),
     body:
       '<div class="card" style="margin:0 0 12px"><div class="bd row">' +
         '<div class="grow"><div class="tiny muted b">' + (stk ? "지금 기록된 평가금액" : deb ? "현재 자동 계산된 잔액" : "현재 기록된 잔액") + '</div>' +
         '<div class="num b" style="font-size:20px">' + wonS(old) + '</div></div></div></div>' +
-      (stk ? '' : foldNote2("balwhy", "이 금액이 어떻게 나왔는지 보기", balWhyHTML(a), true)) +
-      '<div class="field"><label>' + (stk ? "오늘 기준 평가금액 (증권 앱에서 본 금액)" : deb ? "실제 잔액 (카드 앱에서 본 금액)" : "실제 잔액 (통장·앱에서 본 금액)") + '</label>' +
-        '<input id="bNew" class="inp" inputmode="numeric" value="' + old + '"></div>' +
+      (stk ? '<button class="btn sm wide" id="bHist" style="margin:-4px 0 12px">원금·평가 변동 내역 보기 ›</button>'
+           : foldNote2("balwhy", "이 금액이 어떻게 나왔는지 보기", balWhyHTML(a), true)) +
       (stk ? '<div class="field"><label>이번 변동은 무엇인가요?</label>' +
         '<div class="seg" style="margin:0">' +
-          '<button type="button" data-pk="0" class="on">평가 변동 (수익·손실)</button>' +
-          '<button type="button" data-pk="1">원금 입출금</button>' +
+          '<button type="button" data-pk="0" class="' + (preset === "princ" ? "" : "on") + '">평가 변동 (수익·손실)</button>' +
+          '<button type="button" data-pk="1" class="' + (preset === "princ" ? "on" : "") + '">원금 입출금</button>' +
         '</div>' +
         '<p class="tiny muted" style="margin:6px 0 0;line-height:1.6">돈을 더 넣거나 뺀 것이라면 <b>원금 입출금</b>을 고르세요. 그래야 수익률이 부풀지 않습니다.</p></div>' : '') +
+      '<div class="field"><label id="bLbl">' + (stk ? "오늘 기준 평가금액 (증권 앱에서 본 금액)" : deb ? "실제 잔액 (카드 앱에서 본 금액)" : "실제 잔액 (통장·앱에서 본 금액)") + '</label>' +
+        (stk ? '<div class="seg" id="bPf" style="margin:0 0 6px;display:none"><button type="button" data-pf="in" class="on">넣음 +</button><button type="button" data-pf="out">뺌 −</button></div>' : '') +
+        '<input id="bNew" class="inp" inputmode="numeric" value="' + old + '"></div>' +
       '<div id="bDiff" class="card" style="margin:0 0 12px"><div class="bd" style="text-align:center">' +
         '<span class="muted sm">차액 </span><span class="num b c-bad" id="bDv" style="font-size:19px">(0원)</span></div></div>' +
       '<div class="two">' +
@@ -4235,24 +4267,37 @@ function editBal(accId) {
       '</div>' +
       '<p class="tiny muted" style="line-height:1.6">차액은 “수” 표시가 붙은 기록으로 남고, 지출·수입 합계와 분류별 집계에는 들어가지 않습니다. ' +
       '<b>이 날짜의 잔액이 기준점이 됩니다</b> — 나중에 이 날짜보다 <b>앞선 날짜</b>의 내역을 적어도 잔액은 흔들리지 않습니다 (이미 이 금액에 들어 있으니까요). 기록으로는 그대로 남습니다.' +
-      (stk ? ' 계정 이름을 누르면 지금까지의 변동 내역을 볼 수 있습니다.' : '') + '</p>',
-    foot: '<button class="btn pri" id="bOk">잔액 수정</button>',
+      (stk ? ' 위의 「원금·평가 변동 내역 보기」에서 지금까지 기록을 보고 고칠 수 있습니다.' : '') + '</p>',
+    foot: '<button class="btn pri" id="bOk">' + (stk ? "기록하기" : "잔액 수정") + '</button>',
     onOpen(el, close) {
       const inp = $("#bNew", el), dv = $("#bDv", el);
       commaOn(inp);
-      const upd = () => {
-        const d = (+String(inp.value).replace(/[^\d-]/g, "") || 0) - old;
-        dv.textContent = "(" + signWon(d) + ")";
+      let princ = stk && preset === "princ", pf = "in";
+      /* 원금 입출금은 넣거나 뺀 돈만 적는다 — 평가금액은 그만큼 같이 바뀐다 */
+      const newVal = () => { const v = +String(inp.value).replace(/[^\d-]/g, "") || 0;
+        return princ ? old + (pf === "out" ? -v : v) : v; };
+      const upd = () => { const d = newVal() - old; dv.textContent = "(" + signWon(d) + ")"; };
+      const mode = () => {
+        if (!stk) return;
+        $("#bLbl", el).textContent = princ ? "넣은 돈 / 뺀 돈 (예수금·이체한 금액)" : "오늘 기준 평가금액 (증권 앱에서 본 금액)";
+        $("#bPf", el).style.display = princ ? "" : "none";
+        inp.value = princ ? "" : String(old).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        inp.placeholder = princ ? "예: 500,000" : "";
+        upd();
       };
+      $$("[data-pf]", el).forEach(b2 => b2.onclick = () => { pf = b2.dataset.pf;
+        $$("[data-pf]", el).forEach(x => x.classList.toggle("on", x === b2)); upd(); });
       inp.oninput = upd; upd();
       inp.onfocus = () => inp.select();
-      let princ = false;
+      mode();
+      const hl = $("#bHist", el); if (hl) hl.onclick = () => { close(); showStock(a.id); };
       $$("[data-pk]", el).forEach(b2 => b2.onclick = () => {
         princ = b2.dataset.pk === "1";
         $$("[data-pk]", el).forEach(x => x.classList.toggle("on", x === b2));
+        mode();
       });
       $("#bOk", el).onclick = () => {
-        const nv = +String(inp.value).replace(/[^\d-]/g, "") || 0;
+        const nv = newVal();
         const d = nv - old;
         if (!d) { close(); return toast("변경된 금액이 없습니다"); }
         const dt0 = $("#bDate", el).value || todayISO();
@@ -4289,6 +4334,70 @@ function editBal(accId) {
 /* ============================================================
    주식 변동 내역
    ============================================================ */
+/* 주식 변동 기록을 날짜순으로 다시 잇는다
+   평가 변동 = 그날의 평가금액(스냅샷)이 진짜 값, 원금 입출금 = 넣고 뺀 금액이 진짜 값 */
+function stockRecalc(a, base) {
+  const L = D.txns.filter(t => t.acc === a.id && t.adj)
+    .sort((x, y) => (x.date + (x.time || "") + (x.id || "")).localeCompare(y.date + (y.time || "") + (y.id || "")));
+  let cur = base;
+  L.forEach(t => {
+    t.b0 = cur;
+    if (t.princ) { cur += (t.flow === "in" ? 1 : -1) * (+t.amt || 0); t.b1 = cur; }
+    else { const d = (+t.b1 || 0) - cur; t.amt = Math.abs(d); t.flow = d >= 0 ? "in" : "out"; cur = +t.b1 || 0; }
+  });
+  a.bal = cur;
+}
+function stockBase(a) {
+  const L = D.txns.filter(t => t.acc === a.id && t.adj)
+    .sort((x, y) => (x.date + (x.time || "") + (x.id || "")).localeCompare(y.date + (y.time || "") + (y.id || "")));
+  return L.length ? (+L[0].b0 || 0) : (+a.bal || 0);
+}
+function editStockLog(accId, txId) {
+  const a = D.accounts.find(x => x.id === accId); if (!a) return;
+  const t = D.txns.find(x => x.id === txId); if (!t) return;
+  let princ = !!t.princ;
+  modal({
+    title: "변동 기록 고치기",
+    body:
+      '<div class="field"><label>종류</label><div class="seg" style="margin:0">' +
+        '<button type="button" data-sk="0" class="' + (!princ ? "on" : "") + '">평가 변동 (수익·손실)</button>' +
+        '<button type="button" data-sk="1" class="' + (princ ? "on" : "") + '">원금 입출금</button></div></div>' +
+      '<div class="field" id="skV"><label>그날 평가금액</label><input id="skVal" class="inp" inputmode="numeric" value="' + (+t.b1 || 0) + '"></div>' +
+      '<div class="field" id="skP" style="display:none"><label>넣은 돈(+) / 뺀 돈(−)</label>' +
+        '<div class="seg" style="margin:0 0 6px"><button type="button" data-pf="in" class="' + (t.flow !== "out" ? "on" : "") + '">넣음 +</button>' +
+        '<button type="button" data-pf="out" class="' + (t.flow === "out" ? "on" : "") + '">뺌 −</button></div>' +
+        '<input id="skAmt" class="inp" inputmode="numeric" value="' + (+t.amt || 0) + '"></div>' +
+      '<div class="two"><div class="field"><label>날짜</label><input id="skDate" class="inp" type="date" value="' + esc(t.date) + '"></div>' +
+        '<div class="field"><label>메모</label><input id="skMemo" class="inp" value="' + esc(t.memo || "") + '"></div></div>' +
+      '<p class="tiny muted" style="line-height:1.6">고치거나 지우면 그 뒤 기록들이 날짜순으로 다시 이어지고, 현재 평가금액과 원금·수익률이 새로 계산됩니다.</p>',
+    foot: '<button class="btn dan" id="skDel">지우기</button><button class="btn pri" id="skOk">저장</button>',
+    onOpen(el, close) {
+      let pf = t.flow === "out" ? "out" : "in";
+      const sw = () => { $("#skV", el).style.display = princ ? "none" : ""; $("#skP", el).style.display = princ ? "" : "none"; };
+      $$("[data-sk]", el).forEach(b => b.onclick = () => { princ = b.dataset.sk === "1";
+        $$("[data-sk]", el).forEach(x => x.classList.toggle("on", x === b)); sw(); });
+      $$("[data-pf]", el).forEach(b => b.onclick = () => { pf = b.dataset.pf;
+        $$("[data-pf]", el).forEach(x => x.classList.toggle("on", x === b)); });
+      commaOn($("#skVal", el)); commaOn($("#skAmt", el)); sw();
+      const num = id => +String($(id, el).value).replace(/[^\d]/g, "") || 0;
+      $("#skOk", el).onclick = () => {
+        const base = stockBase(a);
+        t.princ = princ; t.date = $("#skDate", el).value || t.date; t.memo = $("#skMemo", el).value.trim();
+        t.desc = princ ? "원금 입출금" : "평가 변동";
+        if (princ) { t.amt = num("#skAmt"); t.flow = pf; } else t.b1 = num("#skVal");
+        stockRecalc(a, base);
+        persist(); close(); render(); showStock(a.id); toast("고쳤습니다");
+      };
+      $("#skDel", el).onclick = () => ask("이 변동 기록을 지울까요?<br><span class='tiny muted'>" + esc(t.date) + " · " +
+        (t.princ ? "원금 " : "평가 ") + (t.flow === "in" ? "+" : "−") + won(t.amt) + "원</span>", () => {
+          const base = stockBase(a);
+          D.txns = D.txns.filter(x => x !== t);
+          stockRecalc(a, base);
+          persist(); close(); render(); showStock(a.id); toast("지웠습니다");
+        }, "지우기");
+    }
+  });
+}
 function showStock(accId) {
   const a = D.accounts.find(x => x.id === accId); if (!a) return;
   const log = stockLog(a), seed = stockSeed(a), pl = stockPL(a);
@@ -4316,8 +4425,8 @@ function showStock(accId) {
         '<div class="tiny muted" style="margin-top:6px">' + won(lo) + '원 ~ ' + won(hi) + '원 사이의 변동입니다.</div>' : '') +
     '</div></div>' +
     (log.length
-      ? '<div class="card" style="margin:0"><div class="hd"><h2>변동 내역</h2></div>' +
-        log.map(t => '<div class="acc" style="padding:11px 14px">' +
+      ? '<div class="card" style="margin:0"><div class="hd"><h2>변동 내역</h2><span class="tiny muted">줄을 누르면 고치기·지우기</span></div>' +
+        log.map(t => '<div class="acc" data-stlog="' + esc(t.id) + '" style="padding:11px 14px;cursor:pointer">' +
           '<div class="grow"><div class="b sm">' + esc(t.date) +
             ' <span class="pill tiny" style="padding:1px 7px">' + (t.princ ? "원금" : "평가") + '</span></div>' +
             '<div class="tiny muted num">' + won(t.b0) + ' → ' + won(t.b1) + (t.memo ? ' · ' + esc(t.memo) : '') + '</div></div>' +
@@ -4325,14 +4434,16 @@ function showStock(accId) {
             (t.flow === "in" ? "+" : "-") + won(t.amt) + '</div>' +
         '</div>').join("") + '</div>'
       : '<div class="card" style="margin:0"><div class="empty"><b>아직 변동 기록이 없습니다</b>' +
-        '“평가금액 수정”을 누르면 그날 기준 금액으로 바꾸고 차액이 여기에 쌓입니다.</div></div>');
+        '<b>원금 넣기·빼기</b>로 넣고 뺀 돈을, <b>평가금액 수정</b>으로 증권 앱에서 본 금액을 적으면 여기에 차례로 쌓입니다. 줄을 누르면 고치거나 지울 수 있습니다.</div></div>');
 
   modal({
     title: a.name,
     body,
-    foot: '<button class="btn" id="stEdit">계정 설정</button><button class="btn pri" id="stNew">평가금액 수정</button>',
+    foot: '<button class="btn" id="stEdit" style="flex:0 0 auto">설정</button><button class="btn" id="stPr">원금 넣기·빼기</button><button class="btn pri" id="stNew">평가금액 수정</button>',
     onOpen(el, close) {
       $("#stNew", el).onclick = () => { close(); editBal(a.id); };
+      $("#stPr", el).onclick = () => { close(); editBal(a.id, "princ"); };
+      $$("[data-stlog]", el).forEach(r => r.onclick = () => { close(); editStockLog(a.id, r.dataset.stlog); });
       $("#stEdit", el).onclick = () => { close(); editAccount(null, a.id); };
     }
   });
@@ -5790,6 +5901,9 @@ function bind() {
     const t = b.dataset.theme;
     localStorage.setItem("ledger.theme", t);
     applyTheme(); render();
+  });
+  $$("[data-lightat]", v).forEach(b => b.onclick = () => {
+    D.settings.lightAt = +b.dataset.lightat || 0; persist(); render(); toast("초록불 기준을 바꿨습니다");
   });
   $$("[data-inst]", v).forEach(b => b.onclick = () => {
     D.settings.instMode = b.dataset.inst; persist(); render();
