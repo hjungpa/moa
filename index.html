@@ -410,7 +410,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
    ============================================================ */
 "use strict";
 
-const APP_VERSION = "2026.12.07.0110";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
+const APP_VERSION = "2026.12.07.0140";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
 const KEY = "ledger.v1";
 const $  = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -462,13 +462,15 @@ function recycle(label, items) {
   const txns = (items && items.txns || []).filter(Boolean);
   const rules = (items && items.rules || []).filter(Boolean);
   const accounts = (items && items.accounts || []).filter(Boolean);
-  if (!txns.length && !rules.length && !accounts.length) return;
+  const exs = (items && items.exs || []).filter(Boolean);              /* 반복 일정에서 한 건만 지운 것 {rid, occ, t} */
+  if (!txns.length && !rules.length && !accounts.length && !exs.length) return;
   D.trash = D.trash || [];
   D.trash.push({
     id: uid(), at: Date.now(), label: String(label || "삭제"),
     txns: JSON.parse(JSON.stringify(txns)),
     rules: JSON.parse(JSON.stringify(rules)),
-    accounts: JSON.parse(JSON.stringify(accounts))
+    accounts: JSON.parse(JSON.stringify(accounts)),
+    exs: JSON.parse(JSON.stringify(exs))
   });
   while (D.trash.length > undoMax()) D.trash.shift();
 }
@@ -520,7 +522,42 @@ function trashSum(e) {
   if (e.accounts && e.accounts.length) p.push("은행·카드 " + e.accounts.length + "개");
   if (e.rules && e.rules.length) p.push("반복 일정 " + e.rules.length + "개");
   if (e.txns && e.txns.length) p.push("기록 " + e.txns.length + "건");
+  if (e.exs && e.exs.length) p.push("반복 " + e.exs.length + "건");
   return p.join(" · ") || "없음";
+}
+/* 휴지통 안에 든 것을 한 줄씩 — 날짜 · 내용 · 계좌 · 금액 */
+function trashItems(e) {
+  const accName = (id) => { const a = D.accounts.find(x => x.id === id) || (e.accounts || []).find(x => x.id === id); return a ? a.name : ""; };
+  const amt = t => '<span class="num b ' + (t.flow === "in" ? "c-inc" : "c-bad") + '">' + (t.flow === "in" ? "+" : "−") + won(+t.amt || 0) + '원</span>';
+  const tag = t => t.cpay ? "카드대금" : t.adj ? (t.princ ? "원금" : t.b1 != null && D.accounts.some(a => a.id === t.acc && a.stock) ? "평가" : "잔액 수정") : t.xfer ? "이체" : "";
+  const L = [];
+  (e.accounts || []).forEach(a => L.push({ k: (a.kind === "card" ? "카드" : a.kind === "debit" ? "생활비" : a.stock ? "주식" : "은행") + " 계정",
+    t: esc(a.name), r: "" }));
+  (e.rules || []).forEach(r => L.push({ k: "반복 일정", t: esc(r.desc || "(내용 없음)") + (accName(r.acc) ? ' <span class="muted">· ' + esc(accName(r.acc)) + '</span>' : ''),
+    r: amt(r), d: (r.freq === "month" ? "매달 " + (r.mday || "") + "일" : r.freq === "week" ? "매주" : r.freq === "year" ? "매년" : "") }));
+  (e.exs || []).forEach(x => { const t = x.t || {}; L.push({ k: "반복 한 건", d: (x.occ || "").slice(5).replace("-", "/"),
+    t: esc(t.desc || "(내용 없음)") + (accName(t.acc) ? ' <span class="muted">· ' + esc(accName(t.acc)) + '</span>' : ''), r: t.amt != null ? amt(t) : "" }); });
+  (e.txns || []).slice().sort((a, b) => String(b.date).localeCompare(String(a.date))).forEach(t => L.push({ k: tag(t),
+    d: (t.date || "").slice(5).replace("-", "/"),
+    t: esc(t.desc || (t.adj ? "잔액 수정" : "(내용 없음)")) + (accName(t.acc) ? ' <span class="muted">· ' + esc(accName(t.acc)) + '</span>' : ''), r: amt(t) }));
+  return L;
+}
+function trashRow(x) {
+  return '<div class="row" style="gap:8px;padding:7px 0;border-top:1px solid var(--line)">' +
+    '<span class="tiny muted num" style="width:40px;flex:none">' + (x.d || "") + '</span>' +
+    '<span class="sm grow" style="min-width:0">' + (x.k ? '<span class="pill tiny" style="padding:0 6px;margin-right:4px">' + esc(x.k) + '</span>' : '') + x.t + '</span>' +
+    '<span class="sm" style="flex:none">' + (x.r || "") + '</span></div>';
+}
+function trashPop(id) {
+  const e = (D.trash || []).find(x => x.id === id); if (!e) return;
+  const L = trashItems(e);
+  modal({
+    title: "지운 것 " + L.length + "건",
+    body: '<div class="tiny muted" style="margin:0 0 8px">' + esc(e.label) + ' · ' + esc(whenStr(e.at)) + '</div>' +
+      '<div class="card" style="margin:0"><div class="bd" style="padding:2px 12px">' + L.map(trashRow).join("") + '</div></div>',
+    foot: '<button class="btn" id="tpNo">닫기</button><button class="btn pri" id="tpOk">되돌리기</button>',
+    onOpen(el, close) { $("#tpNo", el).onclick = close; $("#tpOk", el).onclick = () => { close(); restoreTrash(id); }; }
+  });
 }
 function restoreTrash(id) {
   D.trash = D.trash || [];
@@ -530,6 +567,9 @@ function restoreTrash(id) {
   (e.accounts || []).forEach(a => { if (!D.accounts.some(x => x.id === a.id)) { D.accounts.push(a); n++; } });
   (e.rules || []).forEach(r => { D.rules = D.rules || []; if (!D.rules.some(x => x.id === r.id)) { D.rules.push(r); n++; } });
   (e.txns || []).forEach(t => { if (!D.txns.some(x => x.id === t.id)) { D.txns.push(t); n++; } });
+  (e.exs || []).forEach(x => { const r = (D.rules || []).find(y => y.id === x.rid); if (r && (r.ex || []).indexOf(x.occ) >= 0) { r.ex = r.ex.filter(d => d !== x.occ); n++; } });
+  /* 주식 평가 기록을 되돌렸으면 평가금액을 다시 잇는다 */
+  D.accounts.filter(a => a.stock && (e.txns || []).some(t => t.acc === a.id && t.adj)).forEach(a => stockRecalc(a, stockBase(a)));
   D.trash.splice(i, 1);
   persist(); render();
   toast(n ? n + "건을 되돌렸습니다" : "이미 들어와 있습니다");
@@ -1256,6 +1296,19 @@ function accPop(accId) {
 
 /* 이 계정에 마지막으로 뭔가 적힌 날 */
 /* 전체 재산 — 은행 + 외화 − 이번 달 카드값 + 생활비·지역화폐 + 주식 */
+/* 이번 달 나갈 돈 중 「기타 예정」 — 반복 일정이 아닌 앞으로의 지출 */
+let ETCF = [];
+function etcPop() {
+  const L = ETCF.slice(); if (!L.length) return;
+  const sum = L.reduce((a, t) => a + t.amt, 0);
+  modal({
+    title: "기타 예정 " + L.length + "건",
+    body: '<div class="row" style="margin:0 0 8px"><span class="tiny muted b grow">합계</span><span class="num b c-bad" style="font-size:20px">' + wonS(sum) + '</span></div>' +
+      '<div class="list">' + L.map(txRow).join("") + '</div>',
+    foot: '<button class="btn pri" id="etOk">닫기</button>',
+    onOpen(el, close) { bindTx(el, close); $("#etOk", el).onclick = close; }
+  });
+}
 function assetLines(A, P) {
   /* P = 전달 말 — 있으면 금액 앞에 늘었으면 ▲(파랑) 줄었으면 ▼(빨강) */
   const dv = k => {
@@ -1765,6 +1818,7 @@ function viewHome() {
   const futOut = futs.filter(t => t.flow !== "in").reduce((s, t) => s + t.amt, 0);
   const futIn  = futs.filter(t => t.flow === "in").reduce((s, t) => s + t.amt, 0);
   const fixedDue = futs.filter(t => t.flow !== "in" && t.virt).reduce((s, t) => s + t.amt, 0);
+  ETCF = futs.filter(t => t.flow !== "in" && !t.virt).sort((a, b) => a.date.localeCompare(b.date));
   /* 이번 기간 카드값: 결제금액을 넣었으면 그 값, 아니면 지출 합계 */
   const cardDue = cards.reduce((s, a) => { const pv = payOf(a, D.anchor); return s + (pv != null ? pv : spendOf(a.id, D.anchor)); }, 0);
   const forecast = bankSum - cardDue - futOut + futIn;
@@ -1808,7 +1862,7 @@ function viewHome() {
         '<div class="grow"><div class="tiny muted b">이번 달 나갈 돈 합계</div>' +
           '<div class="tiny muted num" style="margin-top:2px">카드 ' + won(cardDue) +
             (fixedDue ? ' + 고정지출 ' + won(fixedDue) : '') +
-            (futOut - fixedDue > 0 ? ' + 기타 예정 ' + won(futOut - fixedDue) : '') + '</div></div>' +
+            (futOut - fixedDue > 0 ? ' + <button class="tbtn" data-etc style="font-size:inherit;color:inherit">기타 예정 ' + won(futOut - fixedDue) + '</button>' : '') + '</div></div>' +
         '<span class="num b c-bad" style="font-size:19px">' + wonS(cardDue + futOut) + '</span>' +
       '</div>' +
       '<div class="row">' +
@@ -2906,14 +2960,17 @@ function secTrash() {
     h += '<div class="card"><div class="hd"><h2>🗑 휴지통</h2>' +
         '<span class="tiny muted b">' + TR.length + ' / ' + undoMax() + '</span></div><div class="bd">' +
       '<p class="tiny muted" style="margin:0 0 10px;line-height:1.6">지운 것은 여기 잠깐 남습니다. ' +
-        '무엇이 지워졌는지 눌러서 확인하고 되돌릴 수 있습니다.</p>' +
+        '줄을 누르면 지운 것 전부를 볼 수 있고, 되돌리기를 누르면 그대로 돌아옵니다.</p>' +
       (TR.length ? TR.map(e =>
-        '<div class="acc" style="cursor:default">' +
-          '<div class="ic" style="background:var(--panel2);color:var(--tx2)">🗑</div>' +
+        (() => { const L = trashItems(e), f = L[0] || { t: "", r: "" };
+        return '<div class="acc" data-trv="' + e.id + '" style="cursor:pointer;align-items:flex-start">' +
           '<div class="grow" style="min-width:0">' +
-            '<div class="nm ell">' + esc(e.label) + '</div>' +
-            '<div class="tiny muted ell">' + esc(trashSum(e)) + ' · ' + esc(whenStr(e.at)) + '</div>' +
-          '</div>' +
+            '<div class="row" style="gap:6px"><span class="sm b grow ell">' + (f.d ? '<span class="tiny muted num">' + f.d + '</span> ' : '') +
+              (f.k ? '<span class="pill tiny" style="padding:0 6px">' + esc(f.k) + '</span> ' : '') + f.t + '</span>' +
+              '<span class="sm" style="flex:none">' + (f.r || "") + '</span></div>' +
+            '<div class="tiny muted ell" style="margin-top:2px">' + (L.length > 1 ? '외 ' + (L.length - 1) + '건 · ' : '') +
+              esc(String(e.label).split(" — ")[0]) + ' · ' + esc(whenStr(e.at)) + '</div>' +
+          '</div>'; })() +
           '<button class="btn sm pri" data-undo="' + e.id + '" style="flex:none">되돌리기</button>' +
         '</div>').join("")
         : '<div class="empty"><b>비어 있습니다</b>아직 지운 것이 없습니다.</div>') +
@@ -4265,10 +4322,13 @@ function editTxn(txId, presetAcc, forceRep, preset) {
           });
         }
         askScope("반복 일정 삭제", "<b>" + occ + "</b> 건을 지웁니다. 어디까지 지울까요?", pick => {
-          if (pick === "one") { r.ex = (r.ex || []).concat([occ]); done("이 건만 지웠습니다"); }
+          if (pick === "one") { const t0 = ruleTxns(r, occ, occ).find(x => x.occ === occ);
+            recycle("반복 한 건 삭제 — " + (r.desc || "반복"), { exs: [{ rid: r.id, occ, t: t0 }] });
+            r.ex = (r.ex || []).concat([occ]); done("이 건만 지웠습니다"); }
           else if (pick === "all") { recycle("반복 일정 전체 삭제 — " + (r.desc || "반복"), { rules: [r] });
             D.rules = D.rules.filter(x => x.id !== r.id); done("반복 일정을 전부 지웠습니다"); }
-          else if (occ <= r.start) { D.rules = D.rules.filter(x => x.id !== r.id); done("반복을 삭제했습니다"); }
+          else if (occ <= r.start) { recycle("반복 일정 삭제 — " + (r.desc || "반복"), { rules: [r] });
+            D.rules = D.rules.filter(x => x.id !== r.id); done("반복을 삭제했습니다"); }
           else { r.until = addDays(occ, -1); done(occ + "부터 반복을 끝냈습니다"); }
         }, true);
       };
@@ -4482,6 +4542,7 @@ function editStockLog(accId, txId) {
       $("#skDel", el).onclick = () => ask("이 변동 기록을 지울까요?<br><span class='tiny muted'>" + esc(t.date) + " · " +
         (t.princ ? "원금 " : "평가 ") + (t.flow === "in" ? "+" : "−") + won(t.amt) + "원</span>", () => {
           const base = stockBase(a);
+          recycle("주식 변동 기록 삭제 — " + a.name, { txns: [t] });
           D.txns = D.txns.filter(x => x !== t);
           stockRecalc(a, base);
           persist(); close(); render(); showStock(a.id); toast("지웠습니다");
@@ -5793,6 +5854,7 @@ function bind() {
   $$("[data-tour]", v).forEach(b => b.onclick = () => showTour(true));
   $$("[data-upd]", v).forEach(b => b.onclick = () => checkUpdate(true));
   $$("[data-asset]", v).forEach(b => b.onclick = e => { e.stopPropagation(); assetPop(); });
+  $$("[data-etc]", v).forEach(b => b.onclick = e => { e.stopPropagation(); etcPop(); });
   $$("[data-incpop]", v).forEach(b => b.onclick = e => { e.stopPropagation(); if (CATPOP) CATPOP.inc(+b.dataset.incpop); });
   $$("[data-fixpop]", v).forEach(b => b.onclick = e => { e.stopPropagation(); if (CATPOP) CATPOP.fix(); });
   $$("[data-eye]", v).forEach(b => b.onclick = e => {
@@ -5950,7 +6012,8 @@ function bind() {
     hd.addEventListener("pointerup", aDragEnd);
     hd.addEventListener("pointercancel", aDragEnd);
   });
-  $$("[data-undo]", v).forEach(b => b.onclick = () => restoreTrash(b.dataset.undo));
+  $$("[data-undo]", v).forEach(b => b.onclick = e => { e.stopPropagation(); restoreTrash(b.dataset.undo); });
+  $$("[data-trv]", v).forEach(b => b.onclick = () => trashPop(b.dataset.trv));
   $$("[data-trashclr]", v).forEach(b => b.onclick = () => ask(
     "휴지통을 비웁니다. 여기 있는 것은 더 이상 되돌릴 수 없습니다.", () => {
       D.trash = []; persist(); render(); toast("휴지통을 비웠습니다");
