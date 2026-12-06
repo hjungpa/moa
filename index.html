@@ -410,7 +410,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
    ============================================================ */
 "use strict";
 
-const APP_VERSION = "2026.12.07.0020";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
+const APP_VERSION = "2026.12.07.0100";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
 const KEY = "ledger.v1";
 const $  = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -850,10 +850,11 @@ function atOf(t) {
 }
 /* 마지막 '잔액 수정'은 그날 통장이 진짜 이만큼이었다는 못이다.
    그보다 먼저 일어난 일은 이미 그 금액 안에 들어 있으니 잔액을 다시 움직이면 안 된다. */
-function lastAdj(id) {
+function lastAdj(id, upTo) {
   let best = null;
   D.txns.forEach(t => {
     if (t.acc !== id || !t.adj || t.b1 == null || t.princ) return;
+    if (upTo && t.date > upTo) return;
     if (!best || t.date > best.date || (t.date === best.date && atOf(t) >= atOf(best))) best = t;
   });
   return best;
@@ -864,8 +865,8 @@ function afterAdj(t, an) {
   if (t.date < an.date) return false;
   return atOf(t) > atOf(an);          /* 같은 날이면 잔액을 고친 뒤에 적은 것만 */
 }
-function adjBase(a, seedKey) {
-  const an = lastAdj(a.id);
+function adjBase(a, seedKey, upTo) {
+  const an = lastAdj(a.id, upTo);
   return an ? (+an.b1 || 0) : (+a[seedKey] || 0);
 }
 /* 오늘까지 이 계정에 들어오고 나간 합 — 마지막 잔액 수정 이후 것만 */
@@ -877,9 +878,9 @@ function ruleUpTo(r, T) {
 }
 const ruleHits = (r, id) => r.acc === id || r.xfrom === id || r.xto === id ||
   Object.keys(r.ov || {}).some(k => r.ov[k] && r.ov[k].acc === id);
-function accFlowToDate(id) {
-  const T = todayISO();
-  const an = lastAdj(id);
+function accFlowToDate(id, upTo) {
+  const T = upTo || todayISO();
+  const an = lastAdj(id, upTo);
   const sg = t => (t.flow === "in" ? t.amt : -t.amt);
   let s = 0;
   D.txns.forEach(t => { if (t.acc === id && t.date <= T && afterAdj(t, an)) s += sg(t); });
@@ -891,12 +892,67 @@ function accFlowToDate(id) {
   return s;
 }
 /* 생활비·지역화폐: a.bal = 시작 잔액 */
-function debitBal(a) { return adjBase(a, "bal") + accFlowToDate(a.id); }
+function debitBal(a, upTo) { return adjBase(a, "bal", upTo) + accFlowToDate(a.id, upTo); }
 /* 은행(주식 제외): a.seed = 시작 잔액, 입력한 기록이 알아서 반영된다 */
-function bankBal(a) {
+function bankBal(a, upTo) {
   if (a.stock) return +a.bal || 0;
   if (!a.auto) return +a.bal || 0;
-  return adjBase(a, "seed") + accFlowToDate(a.id);
+  return adjBase(a, "seed", upTo) + accFlowToDate(a.id, upTo);
+}
+/* 그날까지 적어 둔 주식 평가금액 */
+function stockAt(a, X) {
+  const L = D.txns.filter(t => t.acc === a.id && t.adj)
+    .sort((x, y) => (x.date + (x.time || "") + (x.id || "")).localeCompare(y.date + (y.time || "") + (y.id || "")));
+  if (!L.length) return +a.bal || 0;
+  let v = +L[0].b0 || 0;
+  L.forEach(t => { if (t.date <= X) v = +t.b1 || 0; });
+  return v;
+}
+/* 카드 한 기간 사용액 — 화면 기간과 상관없이 기록에서 바로 (X 날짜까지만) */
+function cardSpendAt(a, p, X) {
+  const pv = payOf(a, p); if (pv != null) return +pv;
+  const [ps, pe] = periodOf(a, p);
+  const e = pe < X ? pe : X;
+  if (e < ps) return 0;
+  let L = D.txns.filter(t => t.acc === a.id);
+  (D.rules || []).forEach(r => { if (ruleHits(r, a.id)) try { L = L.concat(ruleTxnsIn(r, ps, e).filter(t => t.acc === a.id)); } catch (er) {} });
+  const monthly = (D.settings.instMode || "monthly") === "monthly";
+  let out = [];
+  L.forEach(t => { out = out.concat(monthly && (+t.inst || 1) > 1 ? instSlices(t, ps, e) : [t]); });
+  return out.filter(t => t.date >= ps && t.date <= e && !t.xfer && !t.adj && !t.cpay && !catNoSum(t.cat))
+    .reduce((s2, t) => s2 + (t.flow === "in" ? -t.amt : t.amt), 0);
+}
+/* X 날짜 기준 전체 재산 — 은행 + 외화 − 아직 안 빠진 카드값(지난달·이번 달) + 생활비 + 주식 */
+function assetsAt(X) {
+  const M0 = X.slice(0, 7);
+  const on = a => accLive(a, M0) && bookOn(a.id);
+  const bk = D.accounts.filter(a => a.kind === "bank" && !a.stock && on(a));
+  const bank = bk.filter(a => !curOf(a)).reduce((s2, a) => s2 + bankBal(a, X), 0);
+  const fxs = bk.filter(a => curOf(a)).reduce((s2, a) => s2 + fx(bankBal(a, X), curOf(a)), 0);
+  let last = 0, cur = 0;
+  D.accounts.filter(a => a.kind === "card" && on(a)).forEach(a => {
+    for (let k = -3; k <= 0; k++) {
+      const p = addMonth(M0, k);
+      const fb = billFixed(a, p);
+      if (fb && fb.date <= X) continue;                 /* 그날까지 통장에서 이미 빠짐 */
+      const pd = payDateOf(a, p);
+      if (!a.payAcc && pd < X) continue;
+      if (pd < addDays(X, -62)) continue;
+      const amt = fb ? (+fb.amt || 0) : cardSpendAt(a, p, X);
+      if (!(amt > 0)) continue;
+      if (k === 0) cur += amt; else last += amt;
+    }
+  });
+  const debit = D.accounts.filter(a => a.kind === "debit" && !a.excl && on(a)).reduce((s2, a) => s2 + debitBal(a, X), 0);
+  const stock = D.accounts.filter(a => a.kind === "bank" && a.stock && on(a)).reduce((s2, a) => s2 + stockAt(a, X), 0);
+  return { bank, fx: fxs, last, cur, debit, stock, total: bank + fxs - last - cur + debit + stock, hasFx: bk.some(a => curOf(a)) };
+}
+/* 처음 기록한 날 — 그 전 달은 계산이 정확하지 않다 */
+function dataStart() {
+  let d = "9999-12-31";
+  D.txns.forEach(t => { if (t.date && t.date < d) d = t.date; });
+  (D.rules || []).forEach(r => { if (r.start && r.start < d) d = r.start; });
+  return d;
 }
 /* 예전 방식(직접 적은 잔고) → 자동 계산으로 옮기기. 옮기는 순간 잔고는 그대로 */
 function migrateData() {
@@ -1200,53 +1256,69 @@ function accPop(accId) {
 
 /* 이 계정에 마지막으로 뭔가 적힌 날 */
 /* 전체 재산 — 은행 + 외화 − 이번 달 카드값 + 생활비·지역화폐 + 주식 */
-function assetPop() {
-  const banksAll = liveAccs("bank");
-  const banks = banksAll.filter(a => !curOf(a)), fxs = banksAll.filter(a => curOf(a));
-  const cards = liveAccs("card"), debits = liveAccs("debit").filter(a => !a.excl), stocks = liveAccs("stock");
-  const bankSum = banks.reduce((s, a) => s + bankBal(a), 0);
-  const fxSum = fxs.reduce((s, a) => s + fx(bankBal(a), curOf(a)), 0);  /* 아직 통장에서 안 빠진 카드값 — 결제일이 지났어도 카드대금을 확정(기록)하기 전까지는 뺀다 */
-  const T0 = todayISO(), M0 = todayISO().slice(0, 7);
-  const unpaid = [];
-  cards.forEach(a => {
-    for (let k = -3; k <= 0; k++) {
-      const p = addMonth(M0, k);
-      const fb = billFixed(a, p);
-      if (fb && fb.date <= T0) continue;           /* 확정 기록이 있고 그날이 지났으면 이미 통장에서 빠졌다 */
-      const amt = fb ? (+fb.amt || 0) : cardBillAmt(a, p); if (!(amt > 0)) continue;
-      const pd = payDateOf(a, p);
-      /* 결제 통장이 없는 카드는 확정 기록이 안 생기니 결제일이 남은 것만 */
-      if (!a.payAcc && pd < T0) continue;
-      if (pd < addDays(T0, -62)) continue;
-      unpaid.push({ a, p, amt, pd, late: pd < T0 });
-    }
-  });
-  const cardDue = unpaid.reduce((s, x) => s + x.amt, 0);
-  const debitSum = debits.reduce((s, a) => s + debitBal(a), 0);
-  const stockSum = stocks.reduce((s, a) => s + (+a.bal || 0), 0);
-  const total = bankSum + fxSum - cardDue + debitSum + stockSum;
-  const sub = L => L.length ? '<div class="tiny muted" style="margin-top:2px;line-height:1.55">' + L.join("<br>") + '</div>' : '';
-  const line = (op, nm, v, L, cls) => '<div class="ast"><span class="op">' + op + '</span>' +
-    '<div class="grow" style="min-width:0"><div class="sm b">' + nm + '</div>' + sub(L || []) + '</div>' +
+function assetLines(A) {
+  const line = (op, nm, v, cls) => '<div class="ast"><span class="op">' + op + '</span>' +
+    '<div class="grow" style="min-width:0"><div class="sm b">' + nm + '</div></div>' +
     '<span class="num b ' + (cls || "") + '" style="flex:none">' + mb(v) + '</span></div>';
-  const nmv = (a, v) => esc(a.name) + ' ' + (D.settings.hideBal ? "•••" : won(v));
+  return '<div class="card" style="margin:0"><div class="bd" style="padding-top:4px">' +
+    line("", "은행 잔고 합계", A.bank) +
+    (A.hasFx ? line("+", "외화 (원화 환산)", A.fx) : '') +
+    line("−", "지난달 카드값", A.last, "c-bad") +
+    line("−", "이번 달 카드값", A.cur, "c-bad") +
+    (D.accounts.some(a => a.kind === "debit") ? line("+", "생활비 · 지역화폐 잔고", A.debit) : '') +
+    (D.accounts.some(a => a.stock) ? line("+", "주식 · 투자 평가액", A.stock) : '') +
+    '<div class="ast" style="border-top:2px solid var(--tx);margin-top:2px"><span class="op">=</span>' +
+      '<span class="b grow">총 재산</span>' +
+      '<span class="num b ' + (A.total < 0 ? "c-bad" : "") + '" style="font-size:22px;letter-spacing:-.03em">' + mb(A.total) + '</span></div>' +
+  '</div></div>';
+}
+/* 최근 12개월 월말 총 재산 */
+function assetHist() {
+  const T = todayISO(), M = T.slice(0, 7), DS = dataStart();
+  const out = [];
+  for (let k = 11; k >= 0; k--) {
+    const ym = addMonth(M, -k);
+    const [y, m] = ym.split("-").map(Number);
+    const X = k === 0 ? T : ym + "-" + pad(lastDay(y, m));
+    out.push({ ym, X, A: assetsAt(X), faint: X < DS });
+  }
+  return out;
+}
+function assetPop() {
+  const H = assetHist(), A = H[H.length - 1].A;
+  const vals = H.map(h => h.A.total), hi = Math.max(...vals), lo = Math.min(...vals, 0 < Math.min(...vals) ? Math.min(...vals) * .9 : Math.min(...vals));
+  const span = Math.max(1, hi - lo);
+  const firstReal = H.find(h => !h.faint);
+  const yr = firstReal && firstReal !== H[H.length - 1] ? A.total - firstReal.A.total : null;
+  const dif = (v) => v ? '<span class="num b ' + (v > 0 ? "c-inc" : "c-bad") + '">' + (v > 0 ? "▲ " : "▼ ") + (D.settings.hideBal ? "•••" : won(Math.abs(v))) + '</span>' : '<span class="muted">—</span>';
+  const mLabel = ym => (+ym.slice(5)) + "월";
   modal({
     title: "전체 재산",
-    body: '<div class="card" style="margin:0"><div class="bd" style="padding-top:4px">' +
-      line("", "은행 잔고 합계", bankSum, banks.map(a => nmv(a, bankBal(a)))) +
-      (fxs.length ? line("+", "외화 (원화 환산)", fxSum, fxs.map(a => esc(a.name) + ' ' + CURS[curOf(a)].sym + won(bankBal(a)) + ' ≈ ' + won(fx(bankBal(a), curOf(a))))) : '') +
-      line("−", "아직 안 빠진 카드값", cardDue, unpaid.map(x => esc(x.a.name) + ' ' + (+x.p.slice(5)) + '월분 ' + won(x.amt) +
-        (x.late ? ' <b class="c-bad">(결제일 지남·확정 안 함)</b>' : ' (' + x.pd.slice(5).replace("-", "/") + ' 예정)')), "c-bad") +
-      (debits.length ? line("+", "생활비 · 지역화폐 잔고", debitSum, debits.map(a => nmv(a, debitBal(a)))) : '') +
-      (stocks.length ? line("+", "주식 · 투자 평가액", stockSum, stocks.map(a => nmv(a, +a.bal || 0))) : '') +
-      '<div class="ast" style="border-top:2px solid var(--tx);margin-top:2px"><span class="op">=</span>' +
-        '<span class="b grow">총 재산</span>' +
-        '<span class="num b ' + (total < 0 ? "c-bad" : "") + '" style="font-size:22px;letter-spacing:-.03em">' + mb(total) + '</span></div>' +
-    '</div></div>' +
-    '<p class="tiny muted" style="margin:8px 0 0;line-height:1.6">' + esc(D.anchor.replace("-", "년 ")) + '월 기준 · 카드값은 결제일에 통장에서 빠진 것으로 <b>확정 기록</b>될 때까지 뺍니다 — 지난달 쓴 것(이번 달 결제 예정)과 이번 달 쓰고 있는 것 모두. 결제금액을 넣었으면 그 값입니다.' +
-      (fxs.length ? ' 외화는 설정한 환율로 바꾼 값입니다.' : '') + '</p>',
+    body: assetLines(A) +
+      '<div class="card" style="margin:12px 0 0"><div class="hd"><h2>총 재산 변동</h2><span class="tiny muted">최근 12개월 · 월말 기준</span></div><div class="bd">' +
+        '<div style="display:flex;align-items:flex-end;gap:3px;height:76px;margin-bottom:4px">' +
+          H.map((h, i) => '<div style="flex:1;height:' + Math.max(4, (h.A.total - lo) / span * 100).toFixed(1) + '%;border-radius:3px 3px 0 0;background:' +
+            (i === H.length - 1 ? "var(--accent)" : "var(--accent-soft)") + ';opacity:' + (h.faint ? .35 : 1) + '"></div>').join("") +
+        '</div>' +
+        '<div style="display:flex;gap:3px;margin-bottom:10px">' + H.map((h, i) => '<span class="tiny muted" style="flex:1;text-align:center;font-size:9.5px">' +
+          ((i % 2 === H.length % 2 || i === H.length - 1) ? +h.ym.slice(5) : "") + '</span>').join("") + '</div>' +
+        H.slice().reverse().map((h, ri) => { const i = H.length - 1 - ri; const pv = i > 0 ? h.A.total - H[i - 1].A.total : 0;
+          return '<div class="row" data-ahm="' + h.X + '" style="padding:9px 0;border-top:1px solid var(--line);cursor:pointer;gap:8px;opacity:' + (h.faint ? .45 : 1) + '">' +
+            '<span class="sm b" style="width:74px;flex:none">' + mLabel(h.ym) + (i === H.length - 1 ? ' <span class="tiny muted">(오늘)</span>' : '') + '</span>' +
+            '<span class="num b sm grow" style="text-align:right">' + mb(h.A.total) + '</span>' +
+            '<span class="tiny" style="width:92px;flex:none;text-align:right">' + (i > 0 && !H[i - 1].faint ? dif(pv) : '<span class="muted">—</span>') + '</span></div>'; }).join("") +
+        (yr != null ? '<div class="row" style="padding:10px 0 2px;border-top:2px solid var(--tx);gap:8px"><span class="sm b grow">' +
+          (firstReal === H[0] ? "1년 전보다" : mLabel(firstReal.ym) + "보다") + '</span>' + dif(yr) + '</div>' : '') +
+      '</div></div>',
     foot: '<button class="btn pri" id="asOk">닫기</button>',
-    onOpen(el, close) { $("#asOk", el).onclick = close; }
+    onOpen(el, close) {
+      $("#asOk", el).onclick = close;
+      $$("[data-ahm]", el).forEach(r => r.onclick = () => {
+        const h = H.find(x => x.X === r.dataset.ahm); if (!h) return;
+        modal({ title: mLabel(h.ym) + (h.X === todayISO() ? " (오늘)" : " 말") + " 재산", body: assetLines(h.A),
+          foot: '<button class="btn pri" id="ahOk">닫기</button>', onOpen(e2, c2) { $("#ahOk", e2).onclick = c2; } });
+      });
+    }
   });
 }
 function lastRec(accId) {
@@ -1306,7 +1378,7 @@ function lightOf(acc, anchor) {
   const goal = next ? next.amt : top;
   const pct = goal ? used / goal : 0;
   /* 몇 단계부터 초록불인가 — 설정(기본: 마지막 단계) */
-  const need = Math.max(1, Math.min(T.length, +(D.settings || {}).lightAt || T.length));
+  const need = Math.max(1, Math.min(T.length, +acc.lightAt || +(D.settings || {}).lightAt || T.length));
   const pn = used / T[need - 1].amt;
   return {
     k: hit >= need ? "ok" : pn >= 0.8 ? "warn" : "bad",
@@ -3007,6 +3079,10 @@ function editAccount(kind, id) {
                 (i === 0 ? "예: 통신비 1만원 할인" : "받는 혜택") + '" value="' + esc(t.name || "") + '"></div>' +
             '</div>';
           }).join(""); })() +
+        '<div class="field" style="margin:0 0 6px"><label>초록불 기준</label><div class="seg" style="margin:0">' +
+          [[0, "기본"], [1, "1단계"], [2, "2단계"], [3, "3단계"], [4, "4단계"]].map(o =>
+            '<button type="button" data-elt="' + o[0] + '" class="' + ((+cur.lightAt || 0) === o[0] ? "on" : "") + '">' + o[1] + '</button>').join("") +
+          '</div><p class="tiny muted" style="margin:4px 0 0">고른 단계만 넘으면 초록불입니다. <b>기본</b>은 마지막 단계(설정 → 표시 설정에서 한꺼번에 바꿀 수 있음).</p></div>' +
         '<p class="tiny muted" style="margin:-2px 0 10px;line-height:1.6">한 줄만 채우면 예전처럼 목표 하나로 봅니다. ' +
           '여러 줄을 채우면 <b>다음 구간까지 얼마 남았는지</b>를 보여주고, 구간을 넘길 때마다 올라갑니다.</p>' +
         '<div class="field"><label>실적 메모 (조건 등)</label>' +
@@ -3053,6 +3129,7 @@ function editAccount(kind, id) {
         b.style.outline = b.dataset.c === color ? "3px solid var(--tx)" : "none");
       paint();
       $$("[data-c]", el).forEach(b => b.onclick = () => { color = b.dataset.c; paint(); });
+      $$("[data-elt]", el).forEach(b => b.onclick = () => $$("[data-elt]", el).forEach(x => x.classList.toggle("on", x === b)));
       commaOn($("#eBal", el)); commaOn($("#eBud", el));
       $$(".tamt", el).forEach(x => commaOn(x));
       const bk = $("#eBook", el);
@@ -3095,6 +3172,7 @@ function editAccount(kind, id) {
           o.tiers = TT;
           o.goal = TT.length ? TT[TT.length - 1].amt : 0;   /* 예전 계산들이 그대로 돌아가게 */
           o.memo = $("#eMemo", el).value.trim();
+          { const lb = $("[data-elt].on", el); o.lightAt = lb ? (+lb.dataset.elt || 0) : (+o.lightAt || 0); if (!o.lightAt) delete o.lightAt; }
         } else {
           const nb = +String($("#eBal", el).value).replace(/[^\d-]/g, "") || 0;
           if (k === "bank") {
