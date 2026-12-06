@@ -410,7 +410,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
    ============================================================ */
 "use strict";
 
-const APP_VERSION = "2026.12.07.0100";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
+const APP_VERSION = "2026.12.07.0110";   /* 자동 갱신 확인용 — 파일을 새로 올릴 때마다 바뀝니다 */
 const KEY = "ledger.v1";
 const $  = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -1256,9 +1256,20 @@ function accPop(accId) {
 
 /* 이 계정에 마지막으로 뭔가 적힌 날 */
 /* 전체 재산 — 은행 + 외화 − 이번 달 카드값 + 생활비·지역화폐 + 주식 */
-function assetLines(A) {
+function assetLines(A, P) {
+  /* P = 전달 말 — 있으면 금액 앞에 늘었으면 ▲(파랑) 줄었으면 ▼(빨강) */
+  const dv = k => {
+    if (!P) return '';
+    const d = (A[k] || 0) - (P[k] || 0);
+    if (!d) return '<span class="tiny muted" style="margin-right:8px">변동 없음</span>';
+    return '<span class="tiny num b" style="margin-right:8px;color:' + (d > 0 ? "var(--inc)" : "var(--bad)") + '">' +
+      (d > 0 ? "▲ " : "▼ ") + (D.settings.hideBal ? "•••" : won(Math.abs(d))) + '</span>';
+  };
+  const keyOf = { "은행 잔고 합계": "bank", "외화 (원화 환산)": "fx", "지난달 카드값": "last", "이번 달 카드값": "cur",
+    "생활비 · 지역화폐 잔고": "debit", "주식 · 투자 평가액": "stock" };
   const line = (op, nm, v, cls) => '<div class="ast"><span class="op">' + op + '</span>' +
     '<div class="grow" style="min-width:0"><div class="sm b">' + nm + '</div></div>' +
+    dv(keyOf[nm]) +
     '<span class="num b ' + (cls || "") + '" style="flex:none">' + mb(v) + '</span></div>';
   return '<div class="card" style="margin:0"><div class="bd" style="padding-top:4px">' +
     line("", "은행 잔고 합계", A.bank) +
@@ -1268,9 +1279,10 @@ function assetLines(A) {
     (D.accounts.some(a => a.kind === "debit") ? line("+", "생활비 · 지역화폐 잔고", A.debit) : '') +
     (D.accounts.some(a => a.stock) ? line("+", "주식 · 투자 평가액", A.stock) : '') +
     '<div class="ast" style="border-top:2px solid var(--tx);margin-top:2px"><span class="op">=</span>' +
-      '<span class="b grow">총 재산</span>' +
+      '<span class="b grow">총 재산</span>' + dv("total") +
       '<span class="num b ' + (A.total < 0 ? "c-bad" : "") + '" style="font-size:22px;letter-spacing:-.03em">' + mb(A.total) + '</span></div>' +
-  '</div></div>';
+  '</div></div>' +
+  (P ? '<p class="tiny muted" style="margin:6px 2px 0">금액 앞 ▲▼는 전달 말과 비교한 것입니다. 카드값이 ▲면 그만큼 재산이 줄어듭니다.</p>' : '');
 }
 /* 최근 12개월 월말 총 재산 */
 function assetHist() {
@@ -1314,8 +1326,9 @@ function assetPop() {
     onOpen(el, close) {
       $("#asOk", el).onclick = close;
       $$("[data-ahm]", el).forEach(r => r.onclick = () => {
-        const h = H.find(x => x.X === r.dataset.ahm); if (!h) return;
-        modal({ title: mLabel(h.ym) + (h.X === todayISO() ? " (오늘)" : " 말") + " 재산", body: assetLines(h.A),
+        const hi2 = H.findIndex(x => x.X === r.dataset.ahm); if (hi2 < 0) return; const h = H[hi2];
+        const prev = hi2 > 0 && !H[hi2 - 1].faint ? H[hi2 - 1].A : null;
+        modal({ title: mLabel(h.ym) + (h.X === todayISO() ? " (오늘)" : " 말") + " 재산", body: assetLines(h.A, prev),
           foot: '<button class="btn pri" id="ahOk">닫기</button>', onOpen(e2, c2) { $("#ahOk", e2).onclick = c2; } });
       });
     }
